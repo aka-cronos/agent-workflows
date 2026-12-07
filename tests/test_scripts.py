@@ -94,6 +94,13 @@ class Classify(unittest.TestCase):
         self.assertIsNone(classify(PROCESS, files, "dependabot[bot]", False).exempt)
         self.assertIsNone(classify(PROCESS, files, "someone", True).exempt)
 
+    def test_owner_exempt_override(self):
+        files = [modified(".agents/skills/verify-taste/SKILL.md")]
+        self.assertIsNone(classify(PROCESS, files, "aka-cronos", False, owner_exempt=False).exempt)
+        result = classify(PROCESS, files, "aka-cronos", False, owner_exempt=True)
+        self.assertEqual(result.exempt, "owner override")
+        self.assertEqual(result.labels, {"exempt"})
+
 
 class Checks(unittest.TestCase):
     def test_summarize(self):

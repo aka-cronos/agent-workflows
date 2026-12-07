@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from urllib.parse import quote
 
 from common import (
-    EXEMPT_LABEL, REQUIRED_STATUSES, ZONE_LABELS, api, api_list, ensure_label, env,
-    latest_statuses, load_process, log, match_paths, set_status, summary,
+    EXEMPT_LABEL, OWNER_EXEMPT_LABEL, REQUIRED_STATUSES, ZONE_LABELS, api, api_list,
+    ensure_label, env, latest_statuses, load_process, log, match_paths, set_status, summary,
 )
 
 DOCS_DEFAULTS = [
@@ -86,7 +86,7 @@ def comment_only(file: ChangedFile) -> bool:
 
 
 def classify(process: dict, files: list[ChangedFile], author: str,
-             commits_by_bot_only: bool) -> Result:
+             commits_by_bot_only: bool, owner_exempt: bool = False) -> Result:
     paths = [f.path for f in files] + [f.previous_path for f in files if f.previous_path]
     docs_patterns = DOCS_DEFAULTS + list(process.get("docsFiles") or [])
     never_docs = match_paths(NEVER_DOCS, paths)
@@ -98,6 +98,8 @@ def classify(process: dict, files: list[ChangedFile], author: str,
     elif files and all(f.path in docs and (not f.previous_path or f.previous_path in docs)
                        for f in files):
         result.exempt = "docs only"
+    elif owner_exempt:
+        result.exempt = "owner override"
 
     code_paths = set()
     for f in files:
@@ -157,6 +159,18 @@ def mark_exempt(repo: str, sha: str, reason: str) -> None:
         set_status(repo, sha, context, "success", description)
 
 
+def owner_exempt_applied(repo: str, number: int, current: set[str]) -> bool:
+    """True when the repo owner applied the `owner-exempt` label."""
+    if OWNER_EXEMPT_LABEL[0] not in current:
+        return False
+    owner = repo.split("/", 1)[0]
+    events = api_list(f"repos/{repo}/issues/{number}/events")
+    for event in reversed(events):
+        if event.get("event") == "labeled" and (event.get("label") or {}).get("name") == OWNER_EXEMPT_LABEL[0]:
+            return (event.get("actor") or {}).get("login") == owner
+    return False
+
+
 def main() -> None:
     repo = env("REPO")
     number = int(env("PR_NUMBER"))
@@ -169,9 +183,10 @@ def main() -> None:
     files = fetch_files(repo, number)
     author = pr["user"]["login"]
     bot_only = author == DEPENDENCY_BOT and only_bot_commits(repo, number)
-    result = classify(process, files, author, bot_only)
-
     current = {label["name"] for label in pr["labels"]}
+    owner_exempt = owner_exempt_applied(repo, number, current)
+    result = classify(process, files, author, bot_only, owner_exempt=owner_exempt)
+
     sync_labels(repo, number, current, result.labels)
     if result.exempt:
         mark_exempt(repo, pr["head"]["sha"], result.exempt)
