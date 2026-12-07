@@ -24,6 +24,7 @@ ZONE_LABELS = {
     "zone:ui": ("1d76db", "Changes what the user sees"),
 }
 EXEMPT_LABEL = ("exempt", "c2e0c6", "Dependency update or docs only: no agent review")
+OWNER_EXEMPT_LABEL = ("owner-exempt", "0e8a16", "Owner override: skip agent review checks")
 
 
 class GhError(RuntimeError):
