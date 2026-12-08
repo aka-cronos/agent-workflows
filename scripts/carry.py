@@ -3,10 +3,13 @@ does not need them run again.
 
 - Clean rebase: the pull request's own change is identical before and after
   (`git patch-id`), so every process status carries over.
-- Design-only round: the previous reviewed commit had `verify` and
-  `review/spec` in success and the round touched no UI file and no code file
+- Round without code: the latest earlier commit with `verify` or
+  `review/spec` had `verify` in success (and `review/spec` in success when it
+  was reviewed), and the commits since touched no UI file and no code file
   (`codeFiles`, by default everything under `src/` except tests), so `verify`
-  carries over. The new commit's reviews still run again.
+  carries over. That covers a design-only review round and a test-only fix
+  pushed after verify, before the first review. The new commit's reviews
+  still run again.
 
 Both need every check on the new commit green first, e2e included."""
 
@@ -59,14 +62,32 @@ def needs_new_walk(process: dict, files: list[str]) -> bool:
                 or match_paths(CODE_DEFAULTS if code is None else code, files))
 
 
-def design_only_carry(previous: dict[str, dict], current: dict[str, dict],
-                      walk_needed: bool) -> bool:
+def carry_anchor(earlier: list[str], statuses_of) -> tuple[str, dict[str, dict]] | None:
+    """The latest of `earlier` (oldest first) with a `verify` or `review/spec`
+    status, and its statuses; None when no commit has either."""
+    for previous_sha in reversed(earlier):
+        previous = statuses_of(previous_sha)
+        if "verify" in previous or "review/spec" in previous:
+            return previous_sha, previous
+    return None
+
+
+def verify_carries(previous: dict[str, dict], current: dict[str, dict],
+                   walk_needed: bool) -> bool:
+    """`verify` carries when the anchor passed it and the round needs no new
+    walk. A reviewed anchor also needs `review/spec` in success: a fix to a spec
+    finding gets a new walk."""
+    spec = previous.get("review/spec")
     return (
         not walk_needed
         and "verify" not in current
         and previous.get("verify", {}).get("state") == "success"
-        and previous.get("review/spec", {}).get("state") == "success"
+        and (spec is None or spec.get("state") == "success")
     )
+
+
+def round_reason(previous: dict[str, dict]) -> str:
+    return "design-only round" if "review/spec" in previous else "test-only round before review"
 
 
 def carried_description(sha: str, reason: str, original: str | None) -> str:
@@ -124,17 +145,18 @@ def handle(repo: str, pr: dict) -> str:
     if sha not in commits:
         return f"#{number}: {sha[:7]} not among the last 100 commits; nothing carried"
     index = commits.index(sha)
-    for previous_sha in reversed(commits[max(0, index - LOOKBACK):index]):
-        previous = latest_statuses(repo, previous_sha)
-        if "review/spec" not in previous:
-            continue
-        process = load_process(repo, pr["base"]["ref"]) or {}
-        files = [f["filename"] for f in api_list(f"repos/{repo}/compare/{previous_sha}...{sha}", key="files")]
-        if not design_only_carry(previous, current, needs_new_walk(process, files)):
-            return f"#{number}: round since {previous_sha[:7]} is not design-only; nothing carried"
-        carry(repo, sha, previous_sha, "design-only round, e2e green", [previous["verify"]])
-        return f"#{number}: design-only round since {previous_sha[:7]}; carried verify"
-    return f"#{number}: no earlier reviewed commit; nothing carried"
+    anchor = carry_anchor(commits[max(0, index - LOOKBACK):index],
+                          lambda commit: latest_statuses(repo, commit))
+    if anchor is None:
+        return f"#{number}: no earlier verified or reviewed commit; nothing carried"
+    previous_sha, previous = anchor
+    process = load_process(repo, pr["base"]["ref"]) or {}
+    files = [f["filename"] for f in api_list(f"repos/{repo}/compare/{previous_sha}...{sha}", key="files")]
+    if not verify_carries(previous, current, needs_new_walk(process, files)):
+        return f"#{number}: round since {previous_sha[:7]} needs a new walk; nothing carried"
+    reason = round_reason(previous)
+    carry(repo, sha, previous_sha, f"{reason}, e2e green", [previous["verify"]])
+    return f"#{number}: {reason} since {previous_sha[:7]}; carried verify"
 
 
 def main() -> None:

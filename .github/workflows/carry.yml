@@ -1,8 +1,9 @@
 name: Status carry
 
 # Runs when a pull request's checks finish. Carries every process status over
-# a clean rebase (same patch id), and `verify` over a design-only round (spec
-# approved, no UI file touched), once every check on the new commit is green.
+# a clean rebase (same patch id), and `verify` over a round that touched no UI
+# or code file (a design-only review round, or a test-only fix before review),
+# once every check on the new commit is green.
 
 on:
   workflow_call:

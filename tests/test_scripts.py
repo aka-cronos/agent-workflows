@@ -6,7 +6,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from agents_block import SUMMARY_MARK, Agent, parse_mark, rebuild  # noqa: E402
 from carry import (  # noqa: E402
-    carried_description, design_only_carry, needs_new_walk, patch_id, statuses_to_carry,
+    carried_description, carry_anchor, needs_new_walk, patch_id, round_reason, statuses_to_carry,
+    verify_carries,
 )
 from common import match_paths, summarize_checks  # noqa: E402
 from low_risk_merge import blockers, risk_grade  # noqa: E402
@@ -163,11 +164,31 @@ class Carry(unittest.TestCase):
 
     def test_design_only(self):
         ok = {"verify": {"state": "success"}, "review/spec": {"state": "success"}}
-        self.assertTrue(design_only_carry(ok, {}, walk_needed=False))
-        self.assertFalse(design_only_carry(ok, {}, walk_needed=True))
-        self.assertFalse(design_only_carry(ok, {"verify": {"state": "failure"}}, walk_needed=False))
+        self.assertTrue(verify_carries(ok, {}, walk_needed=False))
+        self.assertFalse(verify_carries(ok, {}, walk_needed=True))
+        self.assertFalse(verify_carries(ok, {"verify": {"state": "failure"}}, walk_needed=False))
         spec_failed = dict(ok, **{"review/spec": {"state": "failure"}})
-        self.assertFalse(design_only_carry(spec_failed, {}, walk_needed=False))
+        self.assertFalse(verify_carries(spec_failed, {}, walk_needed=False))
+        self.assertEqual(round_reason(ok), "design-only round")
+
+    def test_before_review(self):
+        verified = {"verify": {"state": "success"}}
+        self.assertTrue(verify_carries(verified, {}, walk_needed=False))
+        self.assertFalse(verify_carries(verified, {}, walk_needed=True))
+        self.assertFalse(verify_carries({"verify": {"state": "failure"}}, {}, walk_needed=False))
+        self.assertEqual(round_reason(verified), "test-only round before review")
+
+    def test_anchor_is_the_latest_verified_or_reviewed_commit(self):
+        statuses = {
+            "a": {"verify": {"state": "success"}, "review/spec": {"state": "success"}},
+            "b": {"ci": {"state": "success"}},
+            "c": {"verify": {"state": "success"}},
+            "d": {},
+        }
+        self.assertEqual(carry_anchor(["a", "b", "c", "d"], statuses.get), ("c", statuses["c"]))
+        self.assertEqual(carry_anchor(["a", "b"], statuses.get), ("a", statuses["a"]))
+        self.assertIsNone(carry_anchor(["b", "d"], statuses.get))
+        self.assertIsNone(carry_anchor([], statuses.get))
 
     def test_new_walk_after_code_or_ui_change(self):
         self.assertTrue(needs_new_walk(PROCESS, ["src/server/auth/session.ts"]))
