@@ -3,6 +3,7 @@ mark dependency updates and docs-only changes as exempt from agent review."""
 
 from __future__ import annotations
 
+import os
 import posixpath
 from dataclasses import dataclass, field
 from urllib.parse import quote
@@ -159,6 +160,27 @@ def mark_exempt(repo: str, sha: str, reason: str) -> None:
         set_status(repo, sha, context, "success", description)
 
 
+def revoke_exemptions(repo: str, sha: str) -> list[str]:
+    """Set back to pending every required status an exemption marked on `sha`,
+    for when the PR is no longer exempt (say, the owner removed `owner-exempt`)."""
+    revoked = []
+    for context, status in latest_statuses(repo, sha).items():
+        if context in REQUIRED_STATUSES and (status.get("description") or "").startswith("exempt:"):
+            set_status(repo, sha, context, "pending", "no longer exempt: needs agent review")
+            revoked.append(context)
+    return revoked
+
+
+def drop_owner_exempt(repo: str, number: int, sha: str) -> None:
+    """A new commit ends the owner's override: it covered the commit they saw."""
+    api(f"repos/{repo}/issues/{number}/labels/{quote(OWNER_EXEMPT_LABEL[0], safe='')}",
+        method="DELETE")
+    api(f"repos/{repo}/issues/{number}/comments", method="POST", body={"body": (
+        f"New commit `{sha[:7]}`: removed `{OWNER_EXEMPT_LABEL[0]}`, which covered the "
+        f"previous commit only. Add it again if this commit should skip agent review too."
+    )})
+
+
 def owner_exempt_applied(repo: str, number: int, current: set[str]) -> bool:
     """True when the repo owner applied the `owner-exempt` label."""
     if OWNER_EXEMPT_LABEL[0] not in current:
@@ -183,13 +205,22 @@ def main() -> None:
     files = fetch_files(repo, number)
     author = pr["user"]["login"]
     bot_only = author == DEPENDENCY_BOT and only_bot_commits(repo, number)
+    sha = pr["head"]["sha"]
     current = {label["name"] for label in pr["labels"]}
+    if os.environ.get("ACTION") == "synchronize" and OWNER_EXEMPT_LABEL[0] in current:
+        drop_owner_exempt(repo, number, sha)
+        current.discard(OWNER_EXEMPT_LABEL[0])
+        log(f"New commit {sha[:7]}: removed {OWNER_EXEMPT_LABEL[0]}")
     owner_exempt = owner_exempt_applied(repo, number, current)
     result = classify(process, files, author, bot_only, owner_exempt=owner_exempt)
 
     sync_labels(repo, number, current, result.labels)
     if result.exempt:
-        mark_exempt(repo, pr["head"]["sha"], result.exempt)
+        mark_exempt(repo, sha, result.exempt)
+    else:
+        revoked = revoke_exemptions(repo, sha)
+        if revoked:
+            log(f"No longer exempt: {', '.join(revoked)} set back to pending")
 
     zones = ", ".join(result.zones) or "none"
     log(f"zones: {zones}; exempt: {result.exempt or 'no'}")

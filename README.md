@@ -38,11 +38,12 @@ Read from the PR's base branch (the default branch for the merge), so a PR canno
 | Field | Used by | Meaning |
 | --- | --- | --- |
 | `uiFiles` | zones, carry | Globs whose change the owner must see on screen |
+| `codeFiles` | carry | Optional. Globs whose change needs a new verifier walk. Default: `src/**` except `*.test.*`, `*.spec.*`, `__tests__/` and `__mocks__/` |
 | `sensitiveZones` | zones | Globs per zone: `money`, `access`, `migrations`. An empty list means the project has none |
 | `docsFiles` | zones | Optional. Globs added to the default docs list |
 | `lowRiskLane` | low-risk merge | Nothing merges unless it is `true` |
 
-Globs use gitignore syntax and are matched by `git check-ignore`, so `**`, a trailing `/` and `!` negation behave exactly as in `.gitignore`.
+Globs use gitignore syntax: `**`, `*`, `?`, `[...]`, a trailing `/` for folders, a slash anywhere else to anchor at the root, `\` to escape and `!` to negate. One difference from `.gitignore`: the last pattern that matches a file decides, even when an earlier one matched a folder above it, so `src/components/**` followed by `!src/**/*.test.tsx` leaves out tests at any depth.
 
 A project without `.agents/process.json` is left alone.
 
@@ -63,7 +64,7 @@ Labels set by `zones.yml`, created on first use:
 | --- | --- |
 | `zone:money`, `zone:access`, `zone:migrations` | A code change in that zone |
 | `zone:ui` | A change in `uiFiles` |
-| `exempt` | A dependency update or a docs-only PR |
+| `exempt` | A dependency update, a docs-only PR or the owner's `owner-exempt` |
 
 Labels change only when the result changes.
 
@@ -76,14 +77,16 @@ A file counts toward a zone only when it changes code. Docs files never count, a
 - **Dependency update**: opened by `dependabot[bot]` and every commit is the bot's (merge commits that bring in the base branch are allowed).
 - **Docs only**: every changed file matches the docs list: `*.md`, `*.mdx`, `docs/**`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE*`, plus `docsFiles`. Agent instructions are never docs: `AGENTS.md`, `CLAUDE.md`, `docs/agents/**`, `.agents/**`, `.claude/**`.
 
-An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design` and `risk` set to `success` with the description `exempt: dependency update` or `exempt: docs only`, so a ruleset that requires them still lets it merge after CI. Nobody needs to bypass the ruleset.
+- **Owner override**: the repo owner adds the `owner-exempt` label. It covers the commit they saw: the next push removes the label and comments, and the agents run again unless the owner adds it back.
+
+An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design` and `risk` set to `success` with the description `exempt: dependency update`, `exempt: docs only` or `exempt: owner override`, so a ruleset that requires them still lets it merge after CI. Nobody needs to bypass the ruleset. When a PR stops being exempt (the owner removes `owner-exempt`), those statuses go back to `pending` on the head commit.
 
 ### Carry
 
 Runs when a workflow listed in the caller finishes, and acts only when every check run on the PR's head commit is green.
 
 - **Clean rebase**: the last force push replaced commit A with the head, and the PR's own change (its diff against the base, compared with `git patch-id --stable`) is identical. Every process status A had and the head lacks is copied, described as `carried from <sha>: clean rebase`.
-- **Design-only round**: a normal push after commit A, the latest commit with a `review/spec` status. When A had `verify` and `review/spec` in `success` and the commits since A touch no `uiFiles`, `verify` is copied as `carried from <sha>: design-only round, e2e green`. The reviews run again on the new commit.
+- **Design-only round**: a normal push after commit A, the latest commit with a `review/spec` status. When A had `verify` and `review/spec` in `success` and the commits since A touch no `uiFiles` and no `codeFiles`, `verify` is copied as `carried from <sha>: design-only round, e2e green`. The reviews run again on the new commit.
 
 Anything else carries nothing: the agents run again.
 

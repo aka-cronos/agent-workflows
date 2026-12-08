@@ -4,7 +4,8 @@ does not need them run again.
 - Clean rebase: the pull request's own change is identical before and after
   (`git patch-id`), so every process status carries over.
 - Design-only round: the previous reviewed commit had `verify` and
-  `review/spec` in success and the round touched no UI file, so `verify`
+  `review/spec` in success and the round touched no UI file and no code file
+  (`codeFiles`, by default everything under `src/` except tests), so `verify`
   carries over. The new commit's reviews still run again.
 
 Both need every check on the new commit green first, e2e included."""
@@ -31,6 +32,8 @@ query($owner: String!, $name: String!, $number: Int!) {
 }
 """
 LOOKBACK = 30
+# Code whose change needs a new verifier walk, when the project sets no `codeFiles`.
+CODE_DEFAULTS = ["src/**", "!*.test.*", "!*.spec.*", "!__tests__/", "!__mocks__/"]
 
 
 def patch_id(diff: str) -> str | None:
@@ -49,10 +52,17 @@ def statuses_to_carry(previous: dict[str, dict], current: dict[str, dict],
     return [previous[c] for c in contexts if c in previous and c not in current]
 
 
+def needs_new_walk(process: dict, files: list[str]) -> bool:
+    """True when the round changed a UI file or a code file."""
+    code = process.get("codeFiles")
+    return bool(match_paths(process.get("uiFiles") or [], files)
+                or match_paths(CODE_DEFAULTS if code is None else code, files))
+
+
 def design_only_carry(previous: dict[str, dict], current: dict[str, dict],
-                      ui_touched: bool) -> bool:
+                      walk_needed: bool) -> bool:
     return (
-        not ui_touched
+        not walk_needed
         and "verify" not in current
         and previous.get("verify", {}).get("state") == "success"
         and previous.get("review/spec", {}).get("state") == "success"
@@ -120,8 +130,7 @@ def handle(repo: str, pr: dict) -> str:
             continue
         process = load_process(repo, pr["base"]["ref"]) or {}
         files = [f["filename"] for f in api_list(f"repos/{repo}/compare/{previous_sha}...{sha}", key="files")]
-        ui_touched = bool(match_paths(process.get("uiFiles") or [], files))
-        if not design_only_carry(previous, current, ui_touched):
+        if not design_only_carry(previous, current, needs_new_walk(process, files)):
             return f"#{number}: round since {previous_sha[:7]} is not design-only; nothing carried"
         carry(repo, sha, previous_sha, "design-only round, e2e green", [previous["verify"]])
         return f"#{number}: design-only round since {previous_sha[:7]}; carried verify"

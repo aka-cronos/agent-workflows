@@ -1,14 +1,14 @@
 """Helpers shared by the workflow scripts: GitHub calls through `gh`, the
-project's process file, gitignore-style matching and step output."""
+project's process file, path matching and step output."""
 
 from __future__ import annotations
 
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
-import tempfile
 from typing import Iterable
 from urllib.parse import quote
 
@@ -97,28 +97,86 @@ def load_process(repo: str, ref: str) -> dict | None:
     return json.loads(base64.b64decode(data["content"]))
 
 
+def _segment_regex(segment: str) -> str:
+    out, i = "", 0
+    while i < len(segment):
+        char = segment[i]
+        if char == "\\" and i + 1 < len(segment):
+            out += re.escape(segment[i + 1])
+            i += 2
+            continue
+        if char == "*":
+            while i + 1 < len(segment) and segment[i + 1] == "*":
+                i += 1
+            out += "[^/]*"
+        elif char == "?":
+            out += "[^/]"
+        elif char == "[":
+            close = segment.find("]", i + 2)
+            if close == -1:
+                out += re.escape(char)
+            else:
+                body = segment[i + 1:close]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out += "[" + body.replace("\\", "\\\\") + "]"
+                i = close
+        else:
+            out += re.escape(char)
+        i += 1
+    return out
+
+
+def compile_pattern(pattern: str) -> tuple[bool, bool, re.Pattern] | None:
+    """(negated, directory only, regex) for one gitignore-style pattern, or None
+    for a blank line or a comment."""
+    pattern = pattern.strip()
+    if not pattern or pattern.startswith("#"):
+        return None
+    negated = pattern.startswith("!")
+    if negated:
+        pattern = pattern[1:]
+    elif pattern.startswith("\\"):
+        pattern = pattern[1:]
+    directory_only = pattern.endswith("/")
+    pattern = pattern.rstrip("/")
+    anchored = "/" in pattern
+    segments = pattern.lstrip("/").split("/")
+    body = ""
+    for index, segment in enumerate(segments):
+        last = index == len(segments) - 1
+        if segment == "**":
+            body += ".+" if last else "(?:.+/)?"
+        else:
+            body += _segment_regex(segment) + ("" if last else "/")
+    prefix = "" if anchored else "(?:.+/)?"
+    return negated, directory_only, re.compile(f"^{prefix}{body}$")
+
+
 def match_paths(patterns: Iterable[str], paths: Iterable[str]) -> set[str]:
-    """Paths matched by gitignore-style patterns, decided by git itself so the
-    syntax (`**`, trailing `/`, `!` negation) is exactly gitignore's."""
-    patterns = [p for p in patterns if p and p.strip()]
-    paths = [p for p in paths if p]
-    if not patterns or not paths:
+    """Paths matched by gitignore-style patterns (`**`, `*`, `?`, `[...]`, a
+    trailing `/`, `!` negation, a slash anchoring to the root).
+
+    Unlike `.gitignore`, the last pattern that matches a file decides, even when
+    an earlier one matched a folder above it: `src/components/**` followed by
+    `!src/**/*.test.tsx` leaves out tests at any depth."""
+    compiled = [c for c in (compile_pattern(p) for p in patterns if p) if c]
+    if not compiled:
         return set()
-    with tempfile.TemporaryDirectory() as tmp:
-        subprocess.run(["git", "init", "-q", tmp], check=True)
-        pattern_file = os.path.join(tmp, "patterns")
-        with open(pattern_file, "w", encoding="utf-8") as handle:
-            handle.write("\n".join(patterns) + "\n")
-        result = subprocess.run(
-            ["git", "-C", tmp, "-c", f"core.excludesFile={pattern_file}",
-             "check-ignore", "--no-index", "--stdin", "-z"],
-            input="\0".join(paths) + "\0",
-            capture_output=True,
-            text=True,
-        )
-        if result.returncode not in (0, 1):
-            raise RuntimeError(f"git check-ignore failed: {result.stderr.strip()}")
-        return {p for p in result.stdout.split("\0") if p}
+    matched = set()
+    for path in (p for p in paths if p):
+        parts = path.split("/")
+        folders = ["/".join(parts[:n]) for n in range(1, len(parts))]
+        decided = False
+        for negated, directory_only, regex in compiled:
+            hit = any(regex.match(folder) for folder in folders)
+            if not hit and not directory_only:
+                hit = bool(regex.match(path))
+            if hit:
+                decided = not negated
+        if decided:
+            matched.add(path)
+    return matched
 
 
 def latest_statuses(repo: str, sha: str) -> dict[str, dict]:

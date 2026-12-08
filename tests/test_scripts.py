@@ -5,9 +5,12 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from agents_block import SUMMARY_MARK, Agent, parse_mark, rebuild  # noqa: E402
-from carry import carried_description, design_only_carry, patch_id, statuses_to_carry  # noqa: E402
+from carry import (  # noqa: E402
+    carried_description, design_only_carry, needs_new_walk, patch_id, statuses_to_carry,
+)
 from common import match_paths, summarize_checks  # noqa: E402
 from low_risk_merge import blockers, risk_grade  # noqa: E402
+import zones  # noqa: E402
 from zones import ChangedFile, classify, comment_only  # noqa: E402
 
 PROCESS = {
@@ -29,6 +32,21 @@ class MatchPaths(unittest.TestCase):
         matched = match_paths(["migrations/", "src/routes/**", "*.css", "!src/keep.css"], paths)
         self.assertEqual(matched, {"migrations/001.sql", "lib/migrations/002.sql",
                                    "src/routes/a/b.tsx", "src/x.css"})
+
+    def test_negation_reaches_any_depth(self):
+        patterns = ["src/components/**", "!src/**/*.test.tsx"]
+        paths = ["src/components/a.test.tsx", "src/components/gallery/b.test.tsx",
+                 "src/components/gallery/b.tsx"]
+        self.assertEqual(match_paths(patterns, paths), {"src/components/gallery/b.tsx"})
+
+    def test_escapes_and_classes(self):
+        paths = ["src/routes/[.]well-known/a.ts", "src/routes/x.ts", "axc", "abc"]
+        self.assertEqual(match_paths(["src/routes/\\[.]well-known/**", "a[!b]c"], paths),
+                         {"src/routes/[.]well-known/a.ts", "axc"})
+
+    def test_last_match_wins(self):
+        self.assertEqual(match_paths(["*.ts", "!src/**", "src/keep.ts"],
+                                     ["a.ts", "src/b.ts", "src/keep.ts"]), {"a.ts", "src/keep.ts"})
 
     def test_empty(self):
         self.assertEqual(match_paths([], ["a"]), set())
@@ -102,6 +120,25 @@ class Classify(unittest.TestCase):
         self.assertEqual(result.labels, {"exempt"})
 
 
+class RevokeExemptions(unittest.TestCase):
+    def test_only_exempt_required_statuses_go_back_to_pending(self):
+        latest = {
+            "verify": {"state": "success", "description": "exempt: owner override"},
+            "review/spec": {"state": "success", "description": "0 blocking, 1 note"},
+            "review/interrogate": {"state": "success", "description": "exempt: owner override"},
+            "risk": {"state": "success", "description": "exempt: owner override"},
+        }
+        calls = []
+        original = zones.latest_statuses, zones.set_status
+        zones.latest_statuses = lambda repo, sha: latest
+        zones.set_status = lambda repo, sha, context, state, description: calls.append((context, state))
+        try:
+            self.assertEqual(zones.revoke_exemptions("o/r", "abc"), ["verify", "risk"])
+        finally:
+            zones.latest_statuses, zones.set_status = original
+        self.assertEqual(calls, [("verify", "pending"), ("risk", "pending")])
+
+
 class Checks(unittest.TestCase):
     def test_summarize(self):
         done = {"status": "completed", "conclusion": "success"}
@@ -126,11 +163,22 @@ class Carry(unittest.TestCase):
 
     def test_design_only(self):
         ok = {"verify": {"state": "success"}, "review/spec": {"state": "success"}}
-        self.assertTrue(design_only_carry(ok, {}, ui_touched=False))
-        self.assertFalse(design_only_carry(ok, {}, ui_touched=True))
-        self.assertFalse(design_only_carry(ok, {"verify": {"state": "failure"}}, ui_touched=False))
+        self.assertTrue(design_only_carry(ok, {}, walk_needed=False))
+        self.assertFalse(design_only_carry(ok, {}, walk_needed=True))
+        self.assertFalse(design_only_carry(ok, {"verify": {"state": "failure"}}, walk_needed=False))
         spec_failed = dict(ok, **{"review/spec": {"state": "failure"}})
-        self.assertFalse(design_only_carry(spec_failed, {}, ui_touched=False))
+        self.assertFalse(design_only_carry(spec_failed, {}, walk_needed=False))
+
+    def test_new_walk_after_code_or_ui_change(self):
+        self.assertTrue(needs_new_walk(PROCESS, ["src/server/auth/session.ts"]))
+        self.assertTrue(needs_new_walk(PROCESS, ["src/routes/a.tsx"]))
+        self.assertFalse(needs_new_walk(PROCESS, ["src/server/auth/session.test.ts"]))
+        self.assertFalse(needs_new_walk(PROCESS, ["tests/login.e2e.ts", "README.md"]))
+
+    def test_code_files_override_the_default(self):
+        process = dict(PROCESS, codeFiles=["app/**"])
+        self.assertTrue(needs_new_walk(process, ["app/server.py"]))
+        self.assertFalse(needs_new_walk(process, ["src/lib/x.ts"]))
 
     def test_description(self):
         sha = "0123456789abcdef"
