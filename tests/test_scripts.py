@@ -5,7 +5,9 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from agents_block import SUMMARY_MARK, Agent, parse_mark, rebuild  # noqa: E402
-from carry import carried_description, design_only_carry, patch_id, statuses_to_carry  # noqa: E402
+from carry import (  # noqa: E402
+    carried_description, design_only_carry, needs_new_walk, patch_id, statuses_to_carry,
+)
 from common import match_paths, summarize_checks  # noqa: E402
 from low_risk_merge import blockers, risk_grade  # noqa: E402
 from zones import ChangedFile, classify, comment_only  # noqa: E402
@@ -141,11 +143,22 @@ class Carry(unittest.TestCase):
 
     def test_design_only(self):
         ok = {"verify": {"state": "success"}, "review/spec": {"state": "success"}}
-        self.assertTrue(design_only_carry(ok, {}, ui_touched=False))
-        self.assertFalse(design_only_carry(ok, {}, ui_touched=True))
-        self.assertFalse(design_only_carry(ok, {"verify": {"state": "failure"}}, ui_touched=False))
+        self.assertTrue(design_only_carry(ok, {}, walk_needed=False))
+        self.assertFalse(design_only_carry(ok, {}, walk_needed=True))
+        self.assertFalse(design_only_carry(ok, {"verify": {"state": "failure"}}, walk_needed=False))
         spec_failed = dict(ok, **{"review/spec": {"state": "failure"}})
-        self.assertFalse(design_only_carry(spec_failed, {}, ui_touched=False))
+        self.assertFalse(design_only_carry(spec_failed, {}, walk_needed=False))
+
+    def test_new_walk_after_code_or_ui_change(self):
+        self.assertTrue(needs_new_walk(PROCESS, ["src/server/auth/session.ts"]))
+        self.assertTrue(needs_new_walk(PROCESS, ["src/routes/a.tsx"]))
+        self.assertFalse(needs_new_walk(PROCESS, ["src/server/auth/session.test.ts"]))
+        self.assertFalse(needs_new_walk(PROCESS, ["tests/login.e2e.ts", "README.md"]))
+
+    def test_code_files_override_the_default(self):
+        process = dict(PROCESS, codeFiles=["app/**"])
+        self.assertTrue(needs_new_walk(process, ["app/server.py"]))
+        self.assertFalse(needs_new_walk(process, ["src/lib/x.ts"]))
 
     def test_description(self):
         sha = "0123456789abcdef"

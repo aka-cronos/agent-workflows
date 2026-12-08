@@ -38,6 +38,7 @@ Read from the PR's base branch (the default branch for the merge), so a PR canno
 | Field | Used by | Meaning |
 | --- | --- | --- |
 | `uiFiles` | zones, carry | Globs whose change the owner must see on screen |
+| `codeFiles` | carry | Optional. Globs whose change needs a new verifier walk. Default: `src/**` except `*.test.*`, `*.spec.*`, `__tests__/` and `__mocks__/` |
 | `sensitiveZones` | zones | Globs per zone: `money`, `access`, `migrations`. An empty list means the project has none |
 | `docsFiles` | zones | Optional. Globs added to the default docs list |
 | `lowRiskLane` | low-risk merge | Nothing merges unless it is `true` |
@@ -83,7 +84,7 @@ An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design
 Runs when a workflow listed in the caller finishes, and acts only when every check run on the PR's head commit is green.
 
 - **Clean rebase**: the last force push replaced commit A with the head, and the PR's own change (its diff against the base, compared with `git patch-id --stable`) is identical. Every process status A had and the head lacks is copied, described as `carried from <sha>: clean rebase`.
-- **Design-only round**: a normal push after commit A, the latest commit with a `review/spec` status. When A had `verify` and `review/spec` in `success` and the commits since A touch no `uiFiles`, `verify` is copied as `carried from <sha>: design-only round, e2e green`. The reviews run again on the new commit.
+- **Design-only round**: a normal push after commit A, the latest commit with a `review/spec` status. When A had `verify` and `review/spec` in `success` and the commits since A touch no `uiFiles` and no `codeFiles`, `verify` is copied as `carried from <sha>: design-only round, e2e green`. The reviews run again on the new commit.
 
 Anything else carries nothing: the agents run again.
 
