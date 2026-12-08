@@ -10,6 +10,7 @@ from carry import (  # noqa: E402
 )
 from common import match_paths, summarize_checks  # noqa: E402
 from low_risk_merge import blockers, risk_grade  # noqa: E402
+import zones  # noqa: E402
 from zones import ChangedFile, classify, comment_only  # noqa: E402
 
 PROCESS = {
@@ -32,9 +33,6 @@ class MatchPaths(unittest.TestCase):
         self.assertEqual(matched, {"migrations/001.sql", "lib/migrations/002.sql",
                                    "src/routes/a/b.tsx", "src/x.css"})
 
-    def test_empty(self):
-        self.assertEqual(match_paths([], ["a"]), set())
-        self.assertEqual(match_paths(["*"], []), set())
     def test_negation_reaches_any_depth(self):
         patterns = ["src/components/**", "!src/**/*.test.tsx"]
         paths = ["src/components/a.test.tsx", "src/components/gallery/b.test.tsx",
@@ -50,6 +48,9 @@ class MatchPaths(unittest.TestCase):
         self.assertEqual(match_paths(["*.ts", "!src/**", "src/keep.ts"],
                                      ["a.ts", "src/b.ts", "src/keep.ts"]), {"a.ts", "src/keep.ts"})
 
+    def test_empty(self):
+        self.assertEqual(match_paths([], ["a"]), set())
+        self.assertEqual(match_paths(["*"], []), set())
 
 
 class CommentOnly(unittest.TestCase):
@@ -117,6 +118,25 @@ class Classify(unittest.TestCase):
         result = classify(PROCESS, files, "aka-cronos", False, owner_exempt=True)
         self.assertEqual(result.exempt, "owner override")
         self.assertEqual(result.labels, {"exempt"})
+
+
+class RevokeExemptions(unittest.TestCase):
+    def test_only_exempt_required_statuses_go_back_to_pending(self):
+        latest = {
+            "verify": {"state": "success", "description": "exempt: owner override"},
+            "review/spec": {"state": "success", "description": "0 blocking, 1 note"},
+            "review/interrogate": {"state": "success", "description": "exempt: owner override"},
+            "risk": {"state": "success", "description": "exempt: owner override"},
+        }
+        calls = []
+        original = zones.latest_statuses, zones.set_status
+        zones.latest_statuses = lambda repo, sha: latest
+        zones.set_status = lambda repo, sha, context, state, description: calls.append((context, state))
+        try:
+            self.assertEqual(zones.revoke_exemptions("o/r", "abc"), ["verify", "risk"])
+        finally:
+            zones.latest_statuses, zones.set_status = original
+        self.assertEqual(calls, [("verify", "pending"), ("risk", "pending")])
 
 
 class Checks(unittest.TestCase):

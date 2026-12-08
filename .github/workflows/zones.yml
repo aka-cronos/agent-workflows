@@ -3,7 +3,9 @@ name: Zones
 # Labels a pull request with the sensitive zones and UI it touches
 # (zone:money, zone:access, zone:migrations, zone:ui) and marks dependency
 # updates and docs-only changes as exempt: label `exempt` and the four
-# required process statuses set to success.
+# required process statuses set to success. The owner's `owner-exempt` label
+# does the same for one commit: a new push removes it, and a PR that stops
+# being exempt gets those statuses set back to pending.
 
 on:
   workflow_call:
@@ -45,3 +47,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}

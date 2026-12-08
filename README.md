@@ -64,7 +64,7 @@ Labels set by `zones.yml`, created on first use:
 | --- | --- |
 | `zone:money`, `zone:access`, `zone:migrations` | A code change in that zone |
 | `zone:ui` | A change in `uiFiles` |
-| `exempt` | A dependency update or a docs-only PR |
+| `exempt` | A dependency update, a docs-only PR or the owner's `owner-exempt` |
 
 Labels change only when the result changes.
 
@@ -77,7 +77,9 @@ A file counts toward a zone only when it changes code. Docs files never count, a
 - **Dependency update**: opened by `dependabot[bot]` and every commit is the bot's (merge commits that bring in the base branch are allowed).
 - **Docs only**: every changed file matches the docs list: `*.md`, `*.mdx`, `docs/**`, `LICENSE*`, `.github/ISSUE_TEMPLATE/**`, `.github/PULL_REQUEST_TEMPLATE*`, plus `docsFiles`. Agent instructions are never docs: `AGENTS.md`, `CLAUDE.md`, `docs/agents/**`, `.agents/**`, `.claude/**`.
 
-An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design` and `risk` set to `success` with the description `exempt: dependency update` or `exempt: docs only`, so a ruleset that requires them still lets it merge after CI. Nobody needs to bypass the ruleset.
+- **Owner override**: the repo owner adds the `owner-exempt` label. It covers the commit they saw: the next push removes the label and comments, and the agents run again unless the owner adds it back.
+
+An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design` and `risk` set to `success` with the description `exempt: dependency update`, `exempt: docs only` or `exempt: owner override`, so a ruleset that requires them still lets it merge after CI. Nobody needs to bypass the ruleset. When a PR stops being exempt (the owner removes `owner-exempt`), those statuses go back to `pending` on the head commit.
 
 ### Carry
 
