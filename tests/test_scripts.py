@@ -33,6 +33,21 @@ class MatchPaths(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(match_paths([], ["a"]), set())
         self.assertEqual(match_paths(["*"], []), set())
+    def test_negation_reaches_any_depth(self):
+        patterns = ["src/components/**", "!src/**/*.test.tsx"]
+        paths = ["src/components/a.test.tsx", "src/components/gallery/b.test.tsx",
+                 "src/components/gallery/b.tsx"]
+        self.assertEqual(match_paths(patterns, paths), {"src/components/gallery/b.tsx"})
+
+    def test_escapes_and_classes(self):
+        paths = ["src/routes/[.]well-known/a.ts", "src/routes/x.ts", "axc", "abc"]
+        self.assertEqual(match_paths(["src/routes/\\[.]well-known/**", "a[!b]c"], paths),
+                         {"src/routes/[.]well-known/a.ts", "axc"})
+
+    def test_last_match_wins(self):
+        self.assertEqual(match_paths(["*.ts", "!src/**", "src/keep.ts"],
+                                     ["a.ts", "src/b.ts", "src/keep.ts"]), {"a.ts", "src/keep.ts"})
+
 
 
 class CommentOnly(unittest.TestCase):

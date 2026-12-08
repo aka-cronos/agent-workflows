@@ -42,7 +42,7 @@ Read from the PR's base branch (the default branch for the merge), so a PR canno
 | `docsFiles` | zones | Optional. Globs added to the default docs list |
 | `lowRiskLane` | low-risk merge | Nothing merges unless it is `true` |
 
-Globs use gitignore syntax and are matched by `git check-ignore`, so `**`, a trailing `/` and `!` negation behave exactly as in `.gitignore`.
+Globs use gitignore syntax: `**`, `*`, `?`, `[...]`, a trailing `/` for folders, a slash anywhere else to anchor at the root, `\` to escape and `!` to negate. One difference from `.gitignore`: the last pattern that matches a file decides, even when an earlier one matched a folder above it, so `src/components/**` followed by `!src/**/*.test.tsx` leaves out tests at any depth.
 
 A project without `.agents/process.json` is left alone.
 
