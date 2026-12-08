@@ -5,7 +5,7 @@ Reusable GitHub workflows for a pull request process where coding agents impleme
 | Workflow | What it does | Triggered by |
 | --- | --- | --- |
 | [`zones.yml`](.github/workflows/zones.yml) | Labels the PR with the sensitive zones and UI it touches; marks dependency updates and docs-only PRs as exempt | `pull_request` |
-| [`carry.yml`](.github/workflows/carry.yml) | Carries process statuses to a new commit after a clean rebase or a design-only round | `workflow_run` of CI |
+| [`carry.yml`](.github/workflows/carry.yml) | Carries process statuses to a new commit after a clean rebase, or `verify` after a round with no code or UI change | `workflow_run` of CI |
 | [`low-risk-merge.yml`](.github/workflows/low-risk-merge.yml) | Squash-merges PRs graded low risk, once the project turns its lane on | `status`, `workflow_run` |
 | [`agents-block.yml`](.github/workflows/agents-block.yml) | Keeps the `## Agents` section of the PR body up to date from marked comments and statuses | `issue_comment`, `pull_request_review`, `status` |
 
@@ -86,7 +86,7 @@ An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design
 Runs when a workflow listed in the caller finishes, and acts only when every check run on the PR's head commit is green.
 
 - **Clean rebase**: the last force push replaced commit A with the head, and the PR's own change (its diff against the base, compared with `git patch-id --stable`) is identical. Every process status A had and the head lacks is copied, described as `carried from <sha>: clean rebase`.
-- **Design-only round**: a normal push after commit A, the latest commit with a `review/spec` status. When A had `verify` and `review/spec` in `success` and the commits since A touch no `uiFiles` and no `codeFiles`, `verify` is copied as `carried from <sha>: design-only round, e2e green`. The reviews run again on the new commit.
+- **Round without code**: a normal push after commit A, the latest commit with a `verify` or `review/spec` status. When A had `verify` in `success`, and `review/spec` in `success` if A has one, and the commits since A touch no `uiFiles` and no `codeFiles`, `verify` is copied. A reviewed A gives `carried from <sha>: design-only round, e2e green`; an A verified but not yet reviewed (a fix for a CI or Bugbot finding on the verifier's flow, pushed before the first review) gives `carried from <sha>: test-only round before review, e2e green`. The reviews run again on the new commit.
 
 Anything else carries nothing: the agents run again.
 
