@@ -1,10 +1,12 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
 from agents_block import SUMMARY_MARK, Agent, parse_mark, rebuild  # noqa: E402
+import carry  # noqa: E402
 from carry import (  # noqa: E402
     carried_description, carry_anchor, needs_new_walk, patch_id, round_reason, statuses_to_carry,
     verify_carries,
@@ -207,6 +209,82 @@ class Carry(unittest.TestCase):
                          "carried from 0123456: clean rebase · 0 blocking, 1 note")
         self.assertEqual(carried_description(sha, "clean rebase", "carried from aaaaaaa: x"),
                          "carried from 0123456: clean rebase")
+
+
+class CarryStackedRebase(unittest.TestCase):
+    """A rebase after the branch below merged or moved: the old commit still
+    holds the lower branch's change, which is not part of this pull request."""
+
+    LOWER = "diff --git a/low.ts b/low.ts\n--- a/low.ts\n+++ b/low.ts\n@@ -1 +1 @@\n-a\n+b\n"
+    OWN = "diff --git a/own.ts b/own.ts\n--- a/own.ts\n+++ b/own.ts\n@@ -1 +1 @@\n-c\n+d\n"
+
+    def run_handle(self, base, diffs, pushes, old_bases=(), pulls=None, commits=("new",)):
+        """`diffs` maps (base, head) to a diff, `pushes` a PR number to its
+        force pushes, `pulls` a branch to the pull requests opened from it."""
+        carried = []
+
+        def graphql(_query, number, **_):
+            return {"repository": {"pullRequest": {
+                "timelineItems": {"nodes": [
+                    {"beforeCommit": {"oid": before} if before else None, "afterCommit": {"oid": after}}
+                    for before, after in pushes.get(number, [])]},
+                "baseChanges": {"nodes": [{"previousRefName": ref} for ref in old_bases]},
+                "commits": {"nodes": [{"commit": {"oid": oid}} for oid in commits]},
+            }}}
+
+        def statuses(_repo, sha):
+            return {"verify": {"context": "verify", "state": "success", "description": "5 passed"}} if sha == "old" else {}
+
+        def list_pulls(path, key=None):
+            ref = path.split("head=o:")[1].split("&")[0]
+            return [{"number": n, "head": {"sha": sha}} for n, sha in (pulls or {}).get(ref, [])]
+
+        with mock.patch.multiple(
+            carry, graphql=graphql, api_list=list_pulls, latest_statuses=statuses,
+            checks_state=lambda *_: "green",
+            compare_diff=lambda _repo, b, h: diffs.get((b, h)),
+            set_status=lambda _repo, sha, context, *_: carried.append((sha, context)),
+        ):
+            line = carry.handle("o/r", {"number": 2, "head": {"sha": "new"}, "base": {"ref": base}})
+        return line, carried
+
+    def test_base_merged_and_retargeted(self):
+        line, carried = self.run_handle(
+            "main",
+            {("main", "old"): self.LOWER + self.OWN, ("main", "new"): self.OWN, ("lower-tip", "old"): self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "lower-tip")]})
+        self.assertEqual(carried, [("new", "verify")], line)
+        self.assertIn("clean rebase from old", line)
+
+    def test_base_branch_rebased_below(self):
+        line, carried = self.run_handle(
+            "lower",
+            {("lower", "old"): self.LOWER + self.OWN, ("lower", "new"): self.OWN,
+             ("lower-new", "old"): self.LOWER + self.OWN, ("lower-old", "old"): self.OWN},
+            {2: [("old", "new")], 1: [("lower-old", "lower-new")]}, pulls={"lower": [(1, "lower-new")]})
+        self.assertEqual(carried, [("new", "verify")], line)
+
+    def test_changed_during_the_rebase(self):
+        changed = self.OWN.replace("+d", "+e")
+        line, carried = self.run_handle(
+            "main",
+            {("main", "old"): self.LOWER + self.OWN, ("main", "new"): changed, ("lower-tip", "old"): self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "lower-tip")]})
+        self.assertEqual(carried, [])
+        self.assertIn("a new round", line)
+
+    def test_unknown_old_base_carries_nothing(self):
+        line, carried = self.run_handle(
+            "main", {("main", "old"): self.LOWER + self.OWN, ("main", "new"): self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"])
+        self.assertEqual(carried, [])
+        self.assertIn("a new round", line)
+
+    def test_plain_rebase_never_looks_for_other_bases(self):
+        with mock.patch.object(carry, "branch_tips", side_effect=AssertionError, create=True):
+            _, carried = self.run_handle(
+                "main", {("main", "old"): self.OWN, ("main", "new"): self.OWN}, {2: [("old", "new")]})
+        self.assertEqual(carried, [("new", "verify")])
 
 
 class LowRiskMerge(unittest.TestCase):
