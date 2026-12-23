@@ -29,7 +29,7 @@ HISTORY_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 5) {
+      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 100) {
         nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } } }
       }
       baseChanges: timelineItems(
@@ -127,6 +127,15 @@ def compare_diff(repo: str, base: str, head: str) -> str | None:
         return None
 
 
+def commits_ahead(repo: str, base: str, head: str) -> int | None:
+    """How many commits `head` has that `base` lacks; None when unreadable."""
+    try:
+        return api(f"repos/{repo}/compare/{base}...{head}?per_page=1")["ahead_by"]
+    except Exception as error:  # noqa: BLE001 - an unreadable commit means no carry
+        log(f"Could not compare {base}...{head}: {error}")
+        return None
+
+
 def branch_tips(repo: str, branch: str) -> Iterator[str]:
     """Commits a pull request's branch has pointed at, newest first: its head
     and what its last force pushes replaced. They outlive the branch."""
@@ -146,15 +155,17 @@ def same_change(repo: str, base: str, previous_bases: list[str], before: str, sh
     """True when the pull request's own change is identical in `before` and `sha`.
 
     After the branch below merges or is rebased, `before` still holds that
-    branch's old commits, so its diff against today's base includes them. It is
-    then measured from the tips of the branches it was built on."""
-    new = patch_id(compare_diff(repo, base, sha) or "")
-    if new is None:
+    branch's old commits. Its own change starts at the closest tip of the
+    branches it was built on: a farther tip would count lower commits that were
+    never reviewed here. An unreadable tip could be the closest, so it fails."""
+    tips = [base] + [tip for branch in dict.fromkeys([*previous_bases, base])
+                     for tip in branch_tips(repo, branch)]
+    ahead = {tip: commits_ahead(repo, tip, before) for tip in dict.fromkeys(tips)}
+    if None in ahead.values():
         return False
-    if patch_id(compare_diff(repo, base, before) or "") == new:
-        return True
-    return any(patch_id(compare_diff(repo, tip, before) or "") == new
-               for branch in [*previous_bases, base] for tip in branch_tips(repo, branch))
+    closest = min(ahead, key=ahead.__getitem__)
+    old = patch_id(compare_diff(repo, closest, before) or "")
+    return old is not None and old == patch_id(compare_diff(repo, base, sha) or "")
 
 
 def carry(repo: str, sha: str, previous_sha: str, reason: str, statuses: list[dict]) -> list[str]:

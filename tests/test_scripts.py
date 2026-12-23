@@ -243,6 +243,7 @@ class CarryStackedRebase(unittest.TestCase):
             carry, graphql=graphql, api_list=list_pulls, latest_statuses=statuses,
             checks_state=lambda *_: "green",
             compare_diff=lambda _repo, b, h: diffs.get((b, h)),
+            commits_ahead=lambda _repo, b, h: diffs[b, h].count("diff --git") if (b, h) in diffs else None,
             set_status=lambda _repo, sha, context, *_: carried.append((sha, context)),
         ):
             line = carry.handle("o/r", {"number": 2, "head": {"sha": "new"}, "base": {"ref": base}})
@@ -280,11 +281,34 @@ class CarryStackedRebase(unittest.TestCase):
         self.assertEqual(carried, [])
         self.assertIn("a new round", line)
 
-    def test_plain_rebase_never_looks_for_other_bases(self):
-        with mock.patch.object(carry, "branch_tips", side_effect=AssertionError, create=True):
-            _, carried = self.run_handle(
-                "main", {("main", "old"): self.OWN, ("main", "new"): self.OWN}, {2: [("old", "new")]})
-        self.assertEqual(carried, [("new", "verify")])
+    def test_lower_commit_absorbed_by_the_rebase(self):
+        """The lower branch dropped a commit and this pull request took it in."""
+        both = self.LOWER + self.OWN
+        line, carried = self.run_handle(
+            "lower",
+            {("lower", "old"): both, ("lower", "new"): both, ("lower-new", "old"): both,
+             ("lower-tip", "old"): self.OWN, ("lower-first", "old"): both},
+            {2: [("old", "new")], 1: [("lower-first", "lower-tip"), ("lower-tip", "lower-new")]},
+            pulls={"lower": [(1, "lower-new")]})
+        self.assertEqual(carried, [], line)
+
+    def test_retargeted_before_the_lower_branch_merged(self):
+        both = self.LOWER + self.OWN
+        line, carried = self.run_handle(
+            "main", {("main", "old"): both, ("main", "new"): both, ("lower-tip", "old"): self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "lower-tip")]})
+        self.assertEqual(carried, [], line)
+
+    def test_unreadable_tip_carries_nothing(self):
+        line, carried = self.run_handle(
+            "main", {("main", "old"): self.OWN, ("main", "new"): self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "gone")]})
+        self.assertEqual(carried, [], line)
+
+    def test_plain_rebase(self):
+        line, carried = self.run_handle(
+            "main", {("main", "old"): self.OWN, ("main", "new"): self.OWN}, {2: [("old", "new")]})
+        self.assertEqual(carried, [("new", "verify")], line)
 
 
 class LowRiskMerge(unittest.TestCase):

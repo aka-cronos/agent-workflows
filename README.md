@@ -85,7 +85,7 @@ An exempt PR gets the `exempt` label and `verify`, `review/spec`, `review/design
 
 Runs when a workflow listed in the caller finishes, and acts only when every check run on the PR's head commit is green.
 
-- **Clean rebase**: the last force push replaced commit A with the head, and the PR's own change (its diff against the base, compared with `git patch-id --stable`) is identical. In a stack, A's change is measured from the branch it was built on, so it also carries when that branch merged or was rebased. Every process status A had and the head lacks is copied, described as `carried from <sha>: clean rebase`.
+- **Clean rebase**: the last force push replaced commit A with the head, and the PR's own change (its diff against the base, compared with `git patch-id --stable`) is identical. In a stack, A's change is measured from the closest commit of the branch it was built on, so it also carries when that branch merged or was rebased. Every process status A had and the head lacks is copied, described as `carried from <sha>: clean rebase`.
 - **Round without code**: a normal push after commit A, the latest commit with a `verify` or `review/spec` status. When A had `verify` in `success`, and `review/spec` in `success` if A has one, and the commits since A touch no `uiFiles` and no `codeFiles`, `verify` is copied. A reviewed A gives `carried from <sha>: design-only round, e2e green`; an A verified but not yet reviewed (a fix for a CI or Bugbot finding on the verifier's flow, pushed before the first review) gives `carried from <sha>: test-only round before review, e2e green`. The reviews run again on the new commit.
 
 Anything else carries nothing: the agents run again.
