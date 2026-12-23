@@ -2,7 +2,8 @@
 does not need them run again.
 
 - Clean rebase: the pull request's own change is identical before and after
-  (`git patch-id`), so every process status carries over.
+  (`git patch-id`), so every process status carries over. In a stack, the
+  change before is measured from the branch the pull request was built on.
 - Round without code: the latest earlier commit with `verify` or
   `review/spec` had `verify` in success (and `review/spec` in success when it
   was reviewed), and the commits since touched no UI file and no code file
@@ -16,6 +17,8 @@ Both need every check on the new commit green first, e2e included."""
 from __future__ import annotations
 
 import subprocess
+from typing import Iterator
+from urllib.parse import quote
 
 from common import (
     PROCESS_STATUSES, api, api_list, checks_state, env, graphql, latest_statuses,
@@ -26,8 +29,16 @@ HISTORY_QUERY = """
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 1) {
+      timelineItems(itemTypes: [HEAD_REF_FORCE_PUSHED_EVENT], last: 100) {
         nodes { ... on HeadRefForcePushedEvent { beforeCommit { oid } afterCommit { oid } } }
+      }
+      baseChanges: timelineItems(
+        itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], last: 1
+      ) {
+        nodes {
+          ... on BaseRefChangedEvent { previousRefName }
+          ... on AutomaticBaseChangeSucceededEvent { previousRefName: oldBase }
+        }
       }
       commits(last: 100) { nodes { commit { oid } } }
     }
@@ -97,12 +108,15 @@ def carried_description(sha: str, reason: str, original: str | None) -> str:
     return text[:140]
 
 
-def history(repo: str, number: int) -> tuple[dict | None, list[str]]:
+def history(repo: str, number: int) -> tuple[list[dict], list[str], list[str]]:
+    """The pull request's last force pushes (oldest first), the branch it was
+    last retargeted from, if any, and its commits."""
     owner, name = repo.split("/")
     pr = graphql(HISTORY_QUERY, owner=owner, name=name, number=number)["repository"]["pullRequest"]
     pushes = pr["timelineItems"]["nodes"]
     commits = [node["commit"]["oid"] for node in pr["commits"]["nodes"]]
-    return (pushes[-1] if pushes else None), commits
+    previous_bases = [node["previousRefName"] for node in pr["baseChanges"]["nodes"]]
+    return pushes, previous_bases, commits
 
 
 def compare_diff(repo: str, base: str, head: str) -> str | None:
@@ -111,6 +125,58 @@ def compare_diff(repo: str, base: str, head: str) -> str | None:
     except Exception as error:  # noqa: BLE001 - a diff too large to fetch means no carry
         log(f"Could not fetch the diff {base}...{head}: {error}")
         return None
+
+
+def fork_point(repo: str, base: str, head: str) -> tuple[str, int] | None:
+    """Where `head` left `base` and how many commits it has since; None when
+    unreadable."""
+    try:
+        data = api(f"repos/{repo}/compare/{base}...{head}?per_page=1")
+        return data["merge_base_commit"]["sha"], data["ahead_by"]
+    except Exception as error:  # noqa: BLE001 - an unreadable commit means no carry
+        log(f"Could not compare {base}...{head}: {error}")
+        return None
+
+
+def contains(repo: str, descendant: str, ancestor: str) -> bool:
+    fork = fork_point(repo, descendant, ancestor)
+    return fork is not None and fork[1] == 0
+
+
+def branch_tips(repo: str, branch: str) -> Iterator[str]:
+    """Commits a pull request's branch has pointed at, newest first: its head
+    and what its last force pushes replaced. They outlive the branch."""
+    owner = repo.split("/")[0]
+    pulls = api_list(f"repos/{repo}/pulls?head={owner}:{quote(branch, safe='/')}&state=all")
+    if not pulls:
+        return
+    latest = max(pulls, key=lambda pull: pull["number"])
+    yield latest["head"]["sha"]
+    for push in reversed(history(repo, latest["number"])[0]):
+        before = (push.get("beforeCommit") or {}).get("oid")
+        if before:
+            yield before
+
+
+def same_change(repo: str, base: str, previous_bases: list[str], before: str, sha: str) -> bool:
+    """True when the pull request's own change is identical in `before` and `sha`.
+
+    After the branch below merges or is rebased, `before` still holds that
+    branch's old commits. Its own change starts at the closest tip of the
+    branches it was built on: a farther tip would count lower commits that were
+    never reviewed here. It fails when that start is uncertain: a tip is
+    unreadable, or `before` merged another branch and no start is past them all."""
+    tips = [base] + [tip for branch in dict.fromkeys([*previous_bases, base])
+                     for tip in branch_tips(repo, branch)]
+    forks = {tip: fork_point(repo, tip, before) for tip in dict.fromkeys(tips)}
+    if None in forks.values():
+        return False
+    closest = min(forks, key=lambda tip: forks[tip][1])
+    start = forks[closest][0]
+    if not all(contains(repo, start, fork) for fork in {other for other, _ in forks.values()} - {start}):
+        return False
+    old = patch_id(compare_diff(repo, closest, before) or "")
+    return old is not None and old == patch_id(compare_diff(repo, base, sha) or "")
 
 
 def carry(repo: str, sha: str, previous_sha: str, reason: str, statuses: list[dict]) -> list[str]:
@@ -128,15 +194,14 @@ def handle(repo: str, pr: dict) -> str:
         return f"#{number}: checks are {state} on {sha[:7]}; nothing carried"
 
     current = latest_statuses(repo, sha)
-    last_push, commits = history(repo, number)
+    pushes, previous_bases, commits = history(repo, number)
+    last_push = pushes[-1] if pushes else None
 
     if last_push and (last_push.get("afterCommit") or {}).get("oid") == sha:
         before = (last_push.get("beforeCommit") or {}).get("oid")
         if not before:
             return f"#{number}: force push without a previous commit; nothing carried"
-        base = pr["base"]["ref"]
-        old, new = compare_diff(repo, base, before), compare_diff(repo, base, sha)
-        if old is None or new is None or patch_id(old) is None or patch_id(old) != patch_id(new):
+        if not same_change(repo, pr["base"]["ref"], previous_bases, before, sha):
             return f"#{number}: the change differs from {before[:7]}: a new round, nothing carried"
         moved = carry(repo, sha, before, "clean rebase",
                       statuses_to_carry(latest_statuses(repo, before), current))
