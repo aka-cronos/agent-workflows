@@ -218,9 +218,10 @@ class CarryStackedRebase(unittest.TestCase):
     LOWER = "diff --git a/low.ts b/low.ts\n--- a/low.ts\n+++ b/low.ts\n@@ -1 +1 @@\n-a\n+b\n"
     OWN = "diff --git a/own.ts b/own.ts\n--- a/own.ts\n+++ b/own.ts\n@@ -1 +1 @@\n-c\n+d\n"
 
-    def run_handle(self, base, diffs, pushes, old_bases=(), pulls=None, commits=("new",)):
+    def run_handle(self, base, diffs, pushes, old_bases=(), pulls=None, diverged=()):
         """`diffs` maps (base, head) to a diff, `pushes` a PR number to its
-        force pushes, `pulls` a branch to the pull requests opened from it."""
+        force pushes, `pulls` a branch to the pull requests opened from it.
+        `diverged` lists the tips whose fork point is on another line of history."""
         carried = []
 
         def graphql(_query, number, **_):
@@ -229,7 +230,7 @@ class CarryStackedRebase(unittest.TestCase):
                     {"beforeCommit": {"oid": before} if before else None, "afterCommit": {"oid": after}}
                     for before, after in pushes.get(number, [])]},
                 "baseChanges": {"nodes": [{"previousRefName": ref} for ref in old_bases]},
-                "commits": {"nodes": [{"commit": {"oid": oid}} for oid in commits]},
+                "commits": {"nodes": [{"commit": {"oid": oid}} for oid in ["new"]]},
             }}}
 
         def statuses(_repo, sha):
@@ -243,7 +244,8 @@ class CarryStackedRebase(unittest.TestCase):
             carry, graphql=graphql, api_list=list_pulls, latest_statuses=statuses,
             checks_state=lambda *_: "green",
             compare_diff=lambda _repo, b, h: diffs.get((b, h)),
-            commits_ahead=lambda _repo, b, h: diffs[b, h].count("diff --git") if (b, h) in diffs else None,
+            fork_point=lambda _repo, b, h: (b, diffs[b, h].count("diff --git")) if (b, h) in diffs else None,
+            contains=lambda _repo, _descendant, ancestor: ancestor not in diverged,
             set_status=lambda _repo, sha, context, *_: carried.append((sha, context)),
         ):
             line = carry.handle("o/r", {"number": 2, "head": {"sha": "new"}, "base": {"ref": base}})
@@ -297,6 +299,16 @@ class CarryStackedRebase(unittest.TestCase):
         line, carried = self.run_handle(
             "main", {("main", "old"): both, ("main", "new"): both, ("lower-tip", "old"): self.OWN},
             {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "lower-tip")]})
+        self.assertEqual(carried, [], line)
+
+    def test_base_merged_into_the_old_commit(self):
+        """`old` merged main, so the lower tip looks farther than main does."""
+        both = self.LOWER + self.OWN
+        line, carried = self.run_handle(
+            "main",
+            {("main", "old"): both, ("main", "new"): both, ("lower-tip", "old"): both + self.OWN},
+            {2: [("old", "new")]}, old_bases=["lower"], pulls={"lower": [(1, "lower-tip")]},
+            diverged=["lower-tip"])
         self.assertEqual(carried, [], line)
 
     def test_unreadable_tip_carries_nothing(self):
